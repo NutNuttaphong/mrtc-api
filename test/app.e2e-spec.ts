@@ -223,4 +223,123 @@ describe('MRTC API End-to-End & QA Regression Suite (Supertest)', () => {
         .expect(200);
     }
   });
+
+  it('issues HttpOnly cookie on login, authenticates /auth/me via cookie, and revokes token on /auth/logout', async () => {
+    const loginRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'trainee01', password: 'Trainee@1234' })
+      .expect(201);
+
+    const setCookies = loginRes.headers['set-cookie'] as unknown as string[] | undefined;
+    expect(Array.isArray(setCookies)).toBe(true);
+    const authCookie = (setCookies || []).find((c) => c.startsWith('mrtc_access_token='));
+    expect(authCookie).toBeTruthy();
+    expect(authCookie).toContain('HttpOnly');
+    expect(authCookie).toContain('SameSite=Lax');
+
+    const cookiePair = authCookie!.split(';')[0];
+
+    // Authenticate purely via HttpOnly cookie (no Authorization header)
+    const meRes = await request(app.getHttpServer())
+      .get('/api/v1/auth/me')
+      .set('Cookie', cookiePair)
+      .expect(200);
+    expect(meRes.body.username).toBe('trainee01');
+
+    // Update profile via HttpOnly cookie
+    const origOrg = meRes.body.organization;
+    const patchRes = await request(app.getHttpServer())
+      .patch('/api/v1/auth/me')
+      .set('Cookie', cookiePair)
+      .send({ organization: origOrg })
+      .expect(200);
+    expect(patchRes.body.organization).toBe(origOrg);
+
+    // Logout must increment tokenVersion and clear cookie
+    const logoutRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/logout')
+      .set('Cookie', cookiePair)
+      .expect(201);
+    expect(logoutRes.body.message).toBeTruthy();
+
+    // Reusing the revoked cookie or Bearer token must now fail with 401
+    await request(app.getHttpServer())
+      .get('/api/v1/auth/me')
+      .set('Cookie', cookiePair)
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${loginRes.body.accessToken}`)
+      .expect(401);
+  });
+
+  it('supports Package C: NBTC Radio Equipment workflow, Admin Users list, Knowledge CRUD, and UTF-8 CSV Export', async () => {
+    // Re-login trainee (fresh tokenVersion after logout test above)
+    const traineeLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'trainee01', password: 'Trainee@1234' })
+      .expect(201);
+    const freshTraineeToken = traineeLogin.body.accessToken;
+
+    // 1. Trainee registers an NBTC Synthesizer radio device
+    const regRadio = await request(app.getHttpServer())
+      .post('/api/v1/radio')
+      .set('Authorization', `Bearer ${freshTraineeToken}`)
+      .send({
+        brand: 'ICOM',
+        model: 'IC-V86-T',
+        serialNumber: `SN-E2E-${Date.now().toString().slice(-5)}`,
+        nbtcNumber: 'กสทช. 01999-69-0001',
+        networkName: 'ข่ายสื่อสาร สน.ปทุมวัน',
+      })
+      .expect(201);
+    expect(regRadio.body.status).toBe('PENDING');
+
+    // 2. Officer/Admin lists and approves the radio registration
+    const adminRadios = await request(app.getHttpServer())
+      .get('/api/v1/admin/radios?status=PENDING')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminRadios.body.items.some((r: { id: string }) => r.id === regRadio.body.id)).toBe(true);
+
+    const reviewed = await request(app.getHttpServer())
+      .patch(`/api/v1/admin/radios/${regRadio.body.id}/review`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED', officerRemark: 'ผ่านการตรวจสอบหมายเลข กสทช.' })
+      .expect(200);
+    expect(reviewed.body.status).toBe('APPROVED');
+
+    // 3. Admin Users listing with PDPA masked citizenId
+    const usersRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(usersRes.body.items.length).toBeGreaterThanOrEqual(2);
+    expect(usersRes.body.items[0].citizenIdMask).toMatch(/^\d-XXXX-XXXXX-X\d-\d$/);
+
+    // 4. Knowledge Base create & delete
+    const createdKb = await request(app.getHttpServer())
+      .post('/api/v1/admin/knowledge')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        title: 'E2E Test Knowledge Article',
+        summary: 'Summary for automated E2E verification',
+        content: 'Full body text for NBTC guideline testing.',
+        category: 'LAW',
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .delete(`/api/v1/admin/knowledge/${createdKb.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    // 5. Certificates CSV Export (UTF-8 BOM + sample cert included)
+    const csvRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/certificates/export')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(csvRes.headers['content-type']).toContain('text/csv');
+    expect(csvRes.text).toContain('MRTC-2569-100001');
+  });
 });

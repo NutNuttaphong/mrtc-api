@@ -2,6 +2,9 @@ import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/commo
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 
+const EXPIRING_SOON_DAYS = 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class CertificatesService {
   constructor(
@@ -15,6 +18,19 @@ export class CertificatesService {
     return 'ACTIVE';
   }
 
+  private computeRenewalMeta(effectiveStatus: string, expiresAt: Date) {
+    const daysUntilExpiry = Math.ceil((expiresAt.getTime() - Date.now()) / DAY_MS);
+    let renewalStatus: 'VALID' | 'EXPIRING_SOON' | 'EXPIRED' | 'REVOKED' = 'VALID';
+    if (effectiveStatus === 'REVOKED') {
+      renewalStatus = 'REVOKED';
+    } else if (effectiveStatus === 'EXPIRED' || daysUntilExpiry <= 0) {
+      renewalStatus = 'EXPIRED';
+    } else if (daysUntilExpiry <= EXPIRING_SOON_DAYS) {
+      renewalStatus = 'EXPIRING_SOON';
+    }
+    return { daysUntilExpiry, renewalStatus };
+  }
+
   async getMyCertificates(userId: string) {
     const certs = await this.prisma.certificate.findMany({
       where: { userId },
@@ -24,12 +40,14 @@ export class CertificatesService {
       },
     });
 
-    return certs.map((cert) =>
-      this.attachVerifyUrl({
+    return certs.map((cert) => {
+      const status = this.resolveEffectiveStatus(cert.status, cert.expiresAt);
+      return this.attachVerifyUrl({
         ...cert,
-        status: this.resolveEffectiveStatus(cert.status, cert.expiresAt),
-      }),
-    );
+        status,
+        ...this.computeRenewalMeta(status, cert.expiresAt),
+      });
+    });
   }
 
   async getCertificateById(id: string, userId: string, role: string) {
@@ -48,9 +66,11 @@ export class CertificatesService {
       throw new ForbiddenException('ไม่มีสิทธิ์เข้าถึงใบรับรองของผู้ใช้อื่น');
     }
 
+    const status = this.resolveEffectiveStatus(cert.status, cert.expiresAt);
     return this.attachVerifyUrl({
       ...cert,
-      status: this.resolveEffectiveStatus(cert.status, cert.expiresAt),
+      status,
+      ...this.computeRenewalMeta(status, cert.expiresAt),
     });
   }
 

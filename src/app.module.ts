@@ -10,6 +10,7 @@ import { ExamsModule } from './exams/exams.module';
 import { CertificatesModule } from './certificates/certificates.module';
 import { PortalModule } from './portal/portal.module';
 import { AdminModule } from './admin/admin.module';
+import { RadioModule } from './radio/radio.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { AdminModule } from './admin/admin.module';
     CertificatesModule,
     PortalModule,
     AdminModule,
+    RadioModule,
   ],
   providers: [
     {

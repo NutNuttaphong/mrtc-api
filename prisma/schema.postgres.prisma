@@ -15,21 +15,27 @@ model User {
   prefix          String           @default("นาย")
   firstName       String
   lastName        String
-  email           String           @unique
-  phone           String
-  organization    String           @default("บุคคลทั่วไป / หน่วยงานภายนอก")
+  email               String           @unique
+  phone               String
+  avatarUrl           String?
+  organization        String           @default("บุคคลทั่วไป / หน่วยงานภายนอก")
   agencyType      String           @default("PRIVATE")
   role            String           @default("TRAINEE")
   authMethod      String           @default("STANDARD")
-  thaiDSubjectId  String?          @unique
-  phoneVerified   Boolean          @default(false)
-  pdpaAcceptedAt  DateTime
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  thaiDSubjectId      String?          @unique
+  phoneVerified       Boolean          @default(false)
+  pdpaAcceptedAt      DateTime
+  failedLoginAttempts Int              @default(0)
+  lockedUntil         DateTime?
+  tokenVersion        Int              @default(0)
+  isSuspended         Boolean          @default(false)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
 
   lessonProgress  LessonProgress[]
   examAttempts    ExamAttempt[]
   certificates    Certificate[]
+  radioEquipments RadioEquipment[]
   auditLogs       AuditLog[]
 }
 
@@ -204,9 +210,33 @@ model AuditLog {
   entityType  String
   entityId    String?
   detail      String?
+  ipAddress   String?
+  userAgent   String?
   createdAt   DateTime @default(now())
 
   user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([createdAt])
+}
+
+model RadioEquipment {
+  id            String    @id @default(cuid())
+  userId        String
+  brand         String
+  model         String
+  serialNumber  String
+  nbtcNumber    String
+  frequencyBand String    @default("VHF 136-174 MHz (Synthesizer Type 2)")
+  networkName   String
+  status        String    @default("PENDING")
+  officerRemark String?
+  reviewedBy    String?
+  reviewedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status])
 }

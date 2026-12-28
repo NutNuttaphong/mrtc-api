@@ -334,3 +334,51 @@ export class UpdateCourseDto {
   @IsBoolean()
   isPublished?: boolean;
 }
+
+export class UpdateUserAccessDto {
+  @ApiPropertyOptional({ enum: ['TRAINEE', 'OFFICER', 'ADMIN'] })
+  @IsOptional()
+  @IsIn(['TRAINEE', 'OFFICER', 'ADMIN'])
+  role?: 'TRAINEE' | 'OFFICER' | 'ADMIN';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isSuspended?: boolean;
+}
+
+export class ReviewRadioEquipmentDto {
+  @ApiProperty({ enum: ['APPROVED', 'REJECTED'] })
+  @IsIn(['APPROVED', 'REJECTED'])
+  status!: 'APPROVED' | 'REJECTED';
+
+  @ApiPropertyOptional({ example: 'ตรวจสอบหมายเลข กสทช. ถูกต้อง อนุญาตเข้าร่วมข่าย' })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  officerRemark?: string;
+}
+
+export class CreateKnowledgeArticleDto {
+  @ApiProperty({ example: 'คู่มือการตั้งค่าช่องสัญญาณ Synthesizer ประเภท 2' })
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty({ message: 'กรุณากรอกหัวข้อบทความความรู้' })
+  title!: string;
+
+  @ApiProperty({ example: 'ขั้นตอนการตรวจสอบความถี่และข้อปฏิบัติตามระเบียบกองตำรวจสื่อสาร' })
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty({ message: 'กรุณากรอกคำอธิบายย่อ' })
+  summary!: string;
+
+  @ApiProperty()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty({ message: 'กรุณากรอกเนื้อหาบทความ' })
+  content!: string;
+
+  @ApiProperty({ enum: ['MANUAL', 'LAW', 'TECHNICAL', 'FAQ'] })
+  @IsIn(['MANUAL', 'LAW', 'TECHNICAL', 'FAQ'])
+  category!: string;
+}

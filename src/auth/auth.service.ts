@@ -9,20 +9,39 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { IOtpProvider, OTP_PROVIDER_TOKEN } from '../adapters/otp/otp.interface';
 import { IThaiDProvider, THAID_PROVIDER_TOKEN } from '../adapters/thaid/thaid.interface';
 import { isValidThaiCitizenId } from '../common/utils/citizen-id.util';
+import { RequestAuditMeta } from '../common/utils/cookie.util';
 import {
+  ChangePasswordDto,
   LoginDto,
   RegisterDto,
   RequestOtpDto,
   ResetPasswordDto,
   ThaiDLoginDto,
+  UpdateProfileDto,
   VerifyOtpDto,
 } from './dto/auth.dto';
 
 const MAX_OTP_ATTEMPTS = 5;
+const MAX_FAILED_LOGINS = 5;
+const LOCKOUT_MINUTES = 15;
+
+export function hashOtpCode(target: string, purpose: string, code: string): string {
+  const secret = process.env.JWT_SECRET || 'mrtc-otp-hmac-local-secret';
+  return crypto.createHmac('sha256', secret).update(`${purpose}:${target}:${code}`).digest('hex');
+}
+
+function timingSafeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 @Injectable()
 export class AuthService {
@@ -57,6 +76,7 @@ export class AuthService {
     });
 
     const code = crypto.randomInt(100000, 999999).toString();
+    const hashedCode = hashOtpCode(normalizedTarget, dto.purpose, code);
     const refCode = crypto.randomBytes(3).toString('hex').toUpperCase();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
 
@@ -64,7 +84,7 @@ export class AuthService {
       data: {
         target: normalizedTarget,
         purpose: dto.purpose,
-        code,
+        code: hashedCode,
         refCode,
         expiresAt,
       },
@@ -117,7 +137,8 @@ export class AuthService {
       throw new BadRequestException('กรอกรหัส OTP ผิดเกินจำนวนครั้งที่กำหนด กรุณาขอรหัส OTP ใหม่');
     }
 
-    if (latestOtp.code !== code) {
+    const expectedHash = hashOtpCode(target, purpose, code);
+    if (!timingSafeMatch(latestOtp.code, expectedHash)) {
       const nextAttempts = latestOtp.attempts + 1;
       await this.prisma.otpCode.update({
         where: { id: latestOtp.id },
@@ -163,7 +184,7 @@ export class AuthService {
     };
   }
 
-  async loginWithThaiD(dto: ThaiDLoginDto) {
+  async loginWithThaiD(dto: ThaiDLoginDto, meta?: RequestAuditMeta) {
     const profile = await this.thaiDProvider.verifyAuthorizationCode(dto.authCode);
 
     let user = await this.prisma.user.findFirst({
@@ -200,13 +221,15 @@ export class AuthService {
         entityType: 'USER',
         entityId: user.id,
         detail: `ThaiD Sandbox login (${dto.authCode})`,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
       },
     });
 
     return this.buildAuthResponse(user);
   }
 
-  async register(dto: RegisterDto) {
+  async register(dto: RegisterDto, meta?: RequestAuditMeta) {
     if (!dto.pdpaAccepted) {
       throw new BadRequestException('กรุณายอมรับนโยบายคุ้มครองข้อมูลส่วนบุคคล (PDPA)');
     }
@@ -286,13 +309,15 @@ export class AuthService {
         entityType: 'USER',
         entityId: user.id,
         detail: `User registered via ${user.authMethod}`,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
       },
     });
 
     return this.buildAuthResponse(user);
   }
 
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto, meta?: RequestAuditMeta) {
     const identifier = dto.identifier.trim();
     const user = await this.prisma.user.findFirst({
       where: {
@@ -308,9 +333,61 @@ export class AuthService {
       throw new UnauthorizedException('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
     }
 
+    if (user.isSuspended) {
+      throw new UnauthorizedException('บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน กรุณาติดต่อกองตำรวจสื่อสาร');
+    }
+
+    if (user.lockedUntil && user.lockedUntil > new Date()) {
+      const remainingMin = Math.max(
+        1,
+        Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000),
+      );
+      throw new UnauthorizedException(
+        `บัญชีถูกล็อกชั่วคราวเนื่องจากกรอกรหัสผ่านผิดเกินกำหนด กรุณาลองใหม่อีกครั้งในอีก ${remainingMin} นาที`,
+      );
+    }
+
     const isPasswordValid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!isPasswordValid) {
+      const nextFailed = (user.failedLoginAttempts ?? 0) + 1;
+      const shouldLock = nextFailed >= MAX_FAILED_LOGINS;
+      const lockedUntil = shouldLock
+        ? new Date(Date.now() + LOCKOUT_MINUTES * 60_000)
+        : null;
+
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          failedLoginAttempts: shouldLock ? 0 : nextFailed,
+          lockedUntil,
+        },
+      });
+
+      if (shouldLock) {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: user.id,
+            action: 'LOGIN_LOCKED',
+            entityType: 'USER',
+            entityId: user.id,
+            detail: `Account locked for ${LOCKOUT_MINUTES}m after ${MAX_FAILED_LOGINS} failed logins`,
+            ipAddress: meta?.ipAddress,
+            userAgent: meta?.userAgent,
+          },
+        });
+        throw new UnauthorizedException(
+          `กรอกรหัสผ่านผิดเกิน ${MAX_FAILED_LOGINS} ครั้ง บัญชีถูกล็อกชั่วคราว ${LOCKOUT_MINUTES} นาที`,
+        );
+      }
+
       throw new UnauthorizedException('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+    }
+
+    if ((user.failedLoginAttempts ?? 0) > 0 || user.lockedUntil) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { failedLoginAttempts: 0, lockedUntil: null },
+      });
     }
 
     await this.prisma.auditLog.create({
@@ -319,13 +396,35 @@ export class AuthService {
         action: 'LOGIN',
         entityType: 'USER',
         entityId: user.id,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
       },
     });
 
     return this.buildAuthResponse(user);
   }
 
-  async resetPassword(dto: ResetPasswordDto) {
+  async logout(userId: string, meta?: RequestAuditMeta) {
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { tokenVersion: { increment: 1 } },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId,
+        action: 'LOGOUT',
+        entityType: 'USER',
+        entityId: userId,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      },
+    });
+
+    return { message: 'ออกจากระบบและเพิกถอนเซสชันเรียบร้อยแล้ว' };
+  }
+
+  async resetPassword(dto: ResetPasswordDto, meta?: RequestAuditMeta) {
     const rawTarget = dto.target.trim();
     const normalizedTarget = rawTarget.includes('@') ? rawTarget.toLowerCase() : rawTarget;
 
@@ -343,7 +442,12 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(dto.newPassword, 10);
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash },
+      data: {
+        passwordHash,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+        tokenVersion: { increment: 1 },
+      },
     });
 
     await this.prisma.auditLog.create({
@@ -352,6 +456,8 @@ export class AuthService {
         action: 'RESET_PASSWORD',
         entityType: 'USER',
         entityId: user.id,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
       },
     });
 
@@ -366,6 +472,117 @@ export class AuthService {
     return this.sanitizeUser(user);
   }
 
+  async updateProfile(userId: string, dto: UpdateProfileDto, meta?: RequestAuditMeta) {
+    const existing = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!existing) {
+      throw new NotFoundException('ไม่พบข้อมูลผู้ใช้');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        ...(dto.prefix !== undefined ? { prefix: dto.prefix.trim() } : {}),
+        ...(dto.firstName !== undefined ? { firstName: dto.firstName.trim() } : {}),
+        ...(dto.lastName !== undefined ? { lastName: dto.lastName.trim() } : {}),
+        ...(dto.phone !== undefined ? { phone: dto.phone.trim() } : {}),
+        ...(dto.organization !== undefined ? { organization: dto.organization.trim() } : {}),
+        ...(dto.agencyType !== undefined ? { agencyType: dto.agencyType } : {}),
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId,
+        action: 'UPDATE_PROFILE',
+        entityType: 'USER',
+        entityId: userId,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      },
+    });
+
+    return this.sanitizeUser(updated);
+  }
+
+  async updateAvatar(userId: string, publicAvatarUrl: string, meta?: RequestAuditMeta) {
+    const existing = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!existing) {
+      throw new NotFoundException('ไม่พบข้อมูลผู้ใช้');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { avatarUrl: publicAvatarUrl },
+    });
+
+    // Clean up old local avatar file safely if replaced
+    if (existing.avatarUrl && existing.avatarUrl !== publicAvatarUrl && existing.avatarUrl.startsWith('/uploads/avatars/')) {
+      const avatarsRoot = path.resolve(process.cwd(), 'uploads', 'avatars');
+      const oldPath = path.resolve(process.cwd(), existing.avatarUrl.replace(/^\/+/, ''));
+      if (oldPath.startsWith(avatarsRoot + path.sep)) {
+        try {
+          if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId,
+        action: 'AVATAR_UPDATED',
+        entityType: 'USER',
+        entityId: userId,
+        detail: publicAvatarUrl,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      },
+    });
+
+    return this.sanitizeUser(updated);
+  }
+
+  async changePassword(userId: string, dto: ChangePasswordDto, meta?: RequestAuditMeta) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('ไม่พบข้อมูลผู้ใช้');
+    }
+
+    const isCurrentValid = await bcrypt.compare(dto.currentPassword, user.passwordHash);
+    if (!isCurrentValid) {
+      throw new BadRequestException('รหัสผ่านปัจจุบันไม่ถูกต้อง');
+    }
+
+    if (dto.currentPassword === dto.newPassword) {
+      throw new BadRequestException('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิม');
+    }
+
+    const passwordHash = await bcrypt.hash(dto.newPassword, 10);
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        passwordHash,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+        tokenVersion: { increment: 1 },
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId,
+        action: 'CHANGE_PASSWORD',
+        entityType: 'USER',
+        entityId: userId,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      },
+    });
+
+    return this.buildAuthResponse(updated);
+  }
+
   private buildAuthResponse(user: {
     id: string;
     citizenId: string;
@@ -375,15 +592,22 @@ export class AuthService {
     lastName: string;
     email: string;
     phone: string;
+    avatarUrl?: string | null;
     organization: string;
     agencyType: string;
     role: string;
     authMethod: string;
     phoneVerified: boolean;
     pdpaAcceptedAt: Date;
+    tokenVersion?: number;
     createdAt: Date;
   }) {
-    const payload = { sub: user.id, username: user.username, role: user.role };
+    const payload = {
+      sub: user.id,
+      username: user.username,
+      role: user.role,
+      tv: user.tokenVersion ?? 0,
+    };
     return {
       accessToken: this.jwtService.sign(payload),
       user: this.sanitizeUser(user),
@@ -399,6 +623,7 @@ export class AuthService {
     lastName: string;
     email: string;
     phone: string;
+    avatarUrl?: string | null;
     organization: string;
     agencyType: string;
     role: string;
@@ -417,6 +642,7 @@ export class AuthService {
       fullName: `${user.prefix}${user.firstName} ${user.lastName}`,
       email: user.email,
       phone: user.phone,
+      avatarUrl: user.avatarUrl ?? null,
       organization: user.organization,
       agencyType: user.agencyType,
       role: user.role,

@@ -43,6 +43,7 @@ function findFirstExistingFont(candidates: string[]): string | null {
 export class CertificatePdfService {
   private readonly regularFontPath: string | null;
   private readonly boldFontPath: string | null;
+  private readonly emblemPath: string | null;
 
   constructor() {
     this.regularFontPath = findFirstExistingFont([
@@ -61,6 +62,11 @@ export class CertificatePdfService {
       'C:\\Windows\\Fonts\\leelawdb.ttf',
       '/usr/share/fonts/truetype/tlwg/Garuda-Bold.ttf',
       '/usr/share/fonts/truetype/noto/NotoSansThai-Bold.ttf',
+    ]);
+
+    this.emblemPath = findFirstExistingFont([
+      path.join(process.cwd(), 'assets', 'rtp-emblem.png'),
+      path.join(__dirname, '..', '..', 'assets', 'rtp-emblem.png'),
     ]);
   }
 
@@ -117,19 +123,23 @@ export class CertificatePdfService {
       doc.rect(35, 35, pageW - 70, 86).fill('#0F2342');
       doc.rect(35, 121, pageW - 70, 4).fill('#C99A2E');
 
-      // Shield Emblem Graphic (Vector)
+      // Royal Thai Police Official Emblem (PNG if present, vector shield fallback)
       const cx = pageW / 2;
-      doc
-        .save()
-        .moveTo(cx, 44)
-        .lineTo(cx + 22, 52)
-        .lineTo(cx + 22, 72)
-        .bezierCurveTo(cx + 22, 86, cx + 12, 95, cx, 102)
-        .bezierCurveTo(cx - 12, 95, cx - 22, 86, cx - 22, 72)
-        .lineTo(cx - 22, 52)
-        .closePath()
-        .fillAndStroke('#7A1221', '#E5C36A')
-        .restore();
+      if (this.emblemPath) {
+        doc.image(this.emblemPath, cx - 32, 46, { width: 64, height: 64 });
+      } else {
+        doc
+          .save()
+          .moveTo(cx, 44)
+          .lineTo(cx + 22, 52)
+          .lineTo(cx + 22, 72)
+          .bezierCurveTo(cx + 22, 86, cx + 12, 95, cx, 102)
+          .bezierCurveTo(cx - 12, 95, cx - 22, 86, cx - 22, 72)
+          .lineTo(cx - 22, 52)
+          .closePath()
+          .fillAndStroke('#7A1221', '#E5C36A')
+          .restore();
+      }
 
       doc
         .fillColor('#E5C36A')

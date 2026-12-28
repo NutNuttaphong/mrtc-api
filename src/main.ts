@@ -1,5 +1,6 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as express from 'express';
 import * as fs from 'fs';
@@ -8,7 +9,10 @@ import helmet from 'helmet';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Trust first proxy (Nginx / Docker / Load Balancer) so rate limiting & AuditLog use real client IP
+  app.set('trust proxy', 1);
 
   // Allow cross-origin video/media loading for uploaded lesson videos
   app.use(
@@ -21,6 +25,7 @@ async function bootstrap() {
   const uploadsDir = path.join(process.cwd(), 'uploads');
   fs.mkdirSync(path.join(uploadsDir, 'videos'), { recursive: true });
   fs.mkdirSync(path.join(uploadsDir, 'images'), { recursive: true });
+  fs.mkdirSync(path.join(uploadsDir, 'avatars'), { recursive: true });
   app.use('/uploads', express.static(uploadsDir));
 
   app.setGlobalPrefix('api/v1');

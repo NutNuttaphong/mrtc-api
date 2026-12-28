@@ -1,17 +1,28 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { maskCitizenId } from '../common/utils/citizen-id.util';
 import {
   CreateAnnouncementDto,
   CreateCourseDto,
+  CreateKnowledgeArticleDto,
   CreateLessonDto,
   CreateQuestionDto,
+  ReviewRadioEquipmentDto,
   UpdateCertificateStatusDto,
   UpdateCourseDto,
   UpdateLessonDto,
+  UpdateUserAccessDto,
 } from './dto/admin.dto';
+
+function escapeCsvCell(raw: unknown): string {
+  const str = String(raw ?? '').replace(/\r?\n/g, ' ');
+  const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
 
 function isPostgresDb(): boolean {
   const url = process.env.DATABASE_URL || '';
@@ -599,5 +610,299 @@ export class AdminService {
     });
 
     return { deleted: true, id: lessonId };
+  }
+
+  async exportCertificatesCsv(status?: string, search?: string): Promise<string> {
+    const where: Prisma.CertificateWhereInput = {};
+    if (status && status !== 'ALL') {
+      where.status = status;
+    }
+    if (search && search.trim()) {
+      const q = search.trim();
+      where.OR = [
+        { certificateNo: buildContainsFilter(q) },
+        { holderFullName: buildContainsFilter(q) },
+        { holderOrganization: buildContainsFilter(q) },
+      ];
+    }
+
+    const rows = await this.prisma.certificate.findMany({
+      where,
+      orderBy: { issuedAt: 'desc' },
+      include: { course: { select: { code: true, title: true } } },
+    });
+
+    const header = [
+      'เลขที่ใบรับรอง',
+      'ชื่อ-นามสกุลผู้รับรอง',
+      'เลขประจำตัวประชาชน (PDPA)',
+      'สังกัด/หน่วยงาน',
+      'รหัสหลักสูตร',
+      'ชื่อหลักสูตร',
+      'คะแนนสอบ (%)',
+      'สถานะ',
+      'วันที่ออกใบรับรอง',
+      'วันหมดอายุ',
+      'Verification Hash',
+    ];
+
+    const lines = [
+      header.map(escapeCsvCell).join(','),
+      ...rows.map((r) =>
+        [
+          r.certificateNo,
+          r.holderFullName,
+          r.holderCitizenIdMask,
+          r.holderOrganization,
+          r.course?.code || '',
+          r.course?.title || '',
+          r.scorePercent,
+          r.status,
+          r.issuedAt.toISOString().slice(0, 10),
+          r.expiresAt.toISOString().slice(0, 10),
+          r.verificationHash,
+        ]
+          .map(escapeCsvCell)
+          .join(','),
+      ),
+    ];
+
+    return `\uFEFF${lines.join('\r\n')}`;
+  }
+
+  async listUsers(search?: string, role?: string, page = 1, limit = 15) {
+    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1);
+    const safeLimit = Math.min(50, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : 15));
+
+    const where: Prisma.UserWhereInput = {};
+    if (role && role !== 'ALL') {
+      where.role = role;
+    }
+    if (search && search.trim()) {
+      const q = search.trim();
+      where.OR = [
+        { username: buildContainsFilter(q) },
+        { firstName: buildContainsFilter(q) },
+        { lastName: buildContainsFilter(q) },
+        { email: buildContainsFilter(q) },
+        { organization: buildContainsFilter(q) },
+      ];
+    }
+
+    const [total, items] = await Promise.all([
+      this.prisma.user.count({ where }),
+      this.prisma.user.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+        include: {
+          _count: { select: { certificates: true, examAttempts: true, radioEquipments: true } },
+        },
+      }),
+    ]);
+
+    return {
+      items: items.map((u) => ({
+        id: u.id,
+        username: u.username,
+        fullName: `${u.prefix}${u.firstName} ${u.lastName}`,
+        citizenIdMask: maskCitizenId(u.citizenId),
+        email: u.email,
+        phone: u.phone,
+        avatarUrl: u.avatarUrl ?? null,
+        organization: u.organization,
+        agencyType: u.agencyType,
+        role: u.role,
+        authMethod: u.authMethod,
+        isSuspended: u.isSuspended,
+        createdAt: u.createdAt,
+        counts: u._count,
+      })),
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      },
+    };
+  }
+
+  async updateUserAccess(targetUserId: string, dto: UpdateUserAccessDto, adminUserId: string) {
+    if (targetUserId === adminUserId) {
+      throw new BadRequestException('ไม่สามารถแก้ไขสิทธิ์หรือระงับบัญชีของตนเองได้');
+    }
+
+    const existing = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!existing) {
+      throw new NotFoundException('ไม่พบบัญชีผู้ใช้งานที่ระบุ');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: targetUserId },
+      data: {
+        ...(dto.role !== undefined ? { role: dto.role } : {}),
+        ...(dto.isSuspended !== undefined ? { isSuspended: dto.isSuspended } : {}),
+        tokenVersion: { increment: 1 },
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'USER_ACCESS_UPDATED',
+        entityType: 'USER',
+        entityId: targetUserId,
+        detail: `${updated.username} role=${updated.role} suspended=${updated.isSuspended}`,
+      },
+    });
+
+    return {
+      id: updated.id,
+      username: updated.username,
+      role: updated.role,
+      isSuspended: updated.isSuspended,
+    };
+  }
+
+  async listRadioEquipments(status?: string, search?: string, page = 1, limit = 15) {
+    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1);
+    const safeLimit = Math.min(50, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : 15));
+
+    const where: Prisma.RadioEquipmentWhereInput = {};
+    if (status && status !== 'ALL') {
+      where.status = status;
+    }
+    if (search && search.trim()) {
+      const q = search.trim();
+      where.OR = [
+        { brand: buildContainsFilter(q) },
+        { model: buildContainsFilter(q) },
+        { serialNumber: buildContainsFilter(q) },
+        { nbtcNumber: buildContainsFilter(q) },
+        { networkName: buildContainsFilter(q) },
+      ];
+    }
+
+    const [total, items] = await Promise.all([
+      this.prisma.radioEquipment.count({ where }),
+      this.prisma.radioEquipment.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+        include: {
+          user: {
+            select: {
+              id: true,
+              username: true,
+              prefix: true,
+              firstName: true,
+              lastName: true,
+              organization: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      items: items.map((r) => ({
+        ...r,
+        ownerFullName: `${r.user.prefix}${r.user.firstName} ${r.user.lastName}`,
+        ownerUsername: r.user.username,
+        ownerOrganization: r.user.organization,
+      })),
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      },
+    };
+  }
+
+  async reviewRadioEquipment(id: string, dto: ReviewRadioEquipmentDto, adminUserId: string) {
+    const existing = await this.prisma.radioEquipment.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('ไม่พบคำขอลงทะเบียนเครื่องวิทยุสื่อสาร');
+    }
+
+    const updated = await this.prisma.radioEquipment.update({
+      where: { id },
+      data: {
+        status: dto.status,
+        officerRemark: dto.officerRemark || null,
+        reviewedBy: adminUserId,
+        reviewedAt: new Date(),
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: dto.status === 'APPROVED' ? 'RADIO_EQUIPMENT_APPROVED' : 'RADIO_EQUIPMENT_REJECTED',
+        entityType: 'RADIO_EQUIPMENT',
+        entityId: id,
+        detail: `${existing.brand} ${existing.model} (NBTC: ${existing.nbtcNumber}) -> ${dto.status}`,
+      },
+    });
+
+    return updated;
+  }
+
+  async listKnowledgeArticles() {
+    return this.prisma.knowledgeArticle.findMany({
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+    });
+  }
+
+  async createKnowledgeArticle(dto: CreateKnowledgeArticleDto, adminUserId: string) {
+    const slug = `kb-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const count = await this.prisma.knowledgeArticle.count();
+
+    const created = await this.prisma.knowledgeArticle.create({
+      data: {
+        slug,
+        title: dto.title,
+        summary: dto.summary,
+        content: dto.content,
+        category: dto.category,
+        sortOrder: count + 1,
+        isPublished: true,
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'KNOWLEDGE_CREATED',
+        entityType: 'KNOWLEDGE',
+        entityId: created.id,
+        detail: created.title,
+      },
+    });
+
+    return created;
+  }
+
+  async deleteKnowledgeArticle(id: string, adminUserId: string) {
+    const existing = await this.prisma.knowledgeArticle.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('ไม่พบบทความคลังความรู้ที่ระบุ');
+    }
+
+    await this.prisma.knowledgeArticle.delete({ where: { id } });
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'KNOWLEDGE_DELETED',
+        entityType: 'KNOWLEDGE',
+        entityId: id,
+        detail: existing.title,
+      },
+    });
+
+    return { deleted: true, id };
   }
 }

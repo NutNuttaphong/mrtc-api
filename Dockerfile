@@ -8,6 +8,7 @@ COPY package*.json ./
 RUN npm ci
 
 COPY prisma ./prisma
+COPY assets ./assets
 COPY tsconfig*.json nest-cli.json ./
 COPY src ./src
 
@@ -31,6 +32,7 @@ COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/assets ./assets
 
 RUN mkdir -p /app/uploads/videos && chown -R node:node /app
 USER node

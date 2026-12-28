@@ -186,4 +186,70 @@ describe('ExamsService', () => {
       ForbiddenException,
     );
   });
+
+  it('enforces failed-attempt cooldown and 24h max daily attempt limit', async () => {
+    prisma.course.findUnique.mockResolvedValue({
+      id: 'c1',
+      code: 'MRTC-SYN-01',
+      title: 'Synthesizer Course',
+      isPublished: true,
+      passingScore: 80,
+      examQuestionCount: 10,
+      examDurationMin: 30,
+      lessons: [{ id: 'l1' }],
+      questions: [{ id: 'q1', questionText: 'Q1', optionsJson: '["A","B","C","D"]' }],
+    });
+    prisma.lessonProgress.count.mockResolvedValue(1);
+    prisma.examAttempt.findFirst.mockResolvedValue(null);
+
+    // 1. Cooldown active (failed 2 minutes ago)
+    prisma.examAttempt.findMany.mockResolvedValue([
+      { id: 'f1', passed: false, submittedAt: new Date(Date.now() - 2 * 60_000) },
+    ]);
+    await expect(service.startExam('c1', 'u1')).rejects.toThrow(/ระยะพักระหว่างรอบ/);
+
+    // 2. Daily max attempts reached (3 completed in last 24h)
+    prisma.examAttempt.findMany.mockResolvedValue([
+      { id: 'a1', passed: false, submittedAt: new Date(Date.now() - 60 * 60_000) },
+      { id: 'a2', passed: false, submittedAt: new Date(Date.now() - 120 * 60_000) },
+      { id: 'a3', passed: false, submittedAt: new Date(Date.now() - 180 * 60_000) },
+    ]);
+    await expect(service.startExam('c1', 'u1')).rejects.toThrow(/ครบ 3 ครั้งภายใน 24 ชั่วโมง/);
+  });
+
+  it('grades shuffled options accurately by mapping displayed choice index back to original DB index', async () => {
+    // Original DB correctIndex is 1 ("B"). Displayed order is [2, 3, 1, 0] -> ["C", "D", "B", "A"]
+    // So displayed index 2 corresponds to original index 1 ("B") = CORRECT!
+    prisma.examAttempt.findUnique.mockResolvedValue({
+      id: 'att-shuf',
+      userId: 'u1',
+      courseId: 'c1',
+      questionIdsJson: JSON.stringify([{ id: 'q1', order: [2, 3, 1, 0] }]),
+      status: 'IN_PROGRESS',
+      startedAt: new Date(),
+      course: { id: 'c1', code: 'MRTC-SYN-01', title: 'Course', passingScore: 80, examDurationMin: 30 },
+      user: {
+        id: 'u1',
+        prefix: 'นาย',
+        firstName: 'สมชาย',
+        lastName: 'ใจดี',
+        citizenId: '1100501234567',
+        organization: 'สน.ปทุมวัน',
+      },
+    });
+    prisma.examQuestion.findMany.mockResolvedValue([
+      { id: 'q1', questionText: 'Q1', optionsJson: '["A","B","C","D"]', correctIndex: 1, explanation: 'B is right' },
+    ]);
+    prisma.examAttempt.updateMany.mockResolvedValue({ count: 1 });
+    prisma.certificate.findFirst.mockResolvedValue({ id: 'existing-cert', certificateNo: 'MRTC-2569-100001' });
+
+    const res = await service.submitExam('att-shuf', 'u1', { answers: { q1: 2 } });
+
+    expect(res.passed).toBe(true);
+    expect(res.scorePercent).toBe(100);
+    expect(res.review[0].options).toEqual(['C', 'D', 'B', 'A']);
+    expect(res.review[0].selectedIndex).toBe(2);
+    expect(res.review[0].correctIndex).toBe(2);
+    expect(res.review[0].isCorrect).toBe(true);
+  });
 });

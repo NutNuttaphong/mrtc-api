@@ -8,12 +8,14 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { Response } from 'express';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -22,11 +24,14 @@ import { AdminService } from './admin.service';
 import {
   CreateAnnouncementDto,
   CreateCourseDto,
+  CreateKnowledgeArticleDto,
   CreateLessonDto,
   CreateQuestionDto,
+  ReviewRadioEquipmentDto,
   UpdateCertificateStatusDto,
   UpdateCourseDto,
   UpdateLessonDto,
+  UpdateUserAccessDto,
 } from './dto/admin.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -139,6 +144,24 @@ export class AdminController {
       page ? Number(page) : 1,
       limit ? Number(limit) : 10,
     );
+  }
+
+  @Get('certificates/export')
+  @ApiOperation({ summary: 'ส่งออกทะเบียนใบรับรองเป็นไฟล์ CSV (UTF-8 BOM รองรับภาษาไทยใน Excel)' })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'search', required: false })
+  async exportCertificatesCsv(
+    @Res() res: Response,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    const csv = await this.adminService.exportCertificatesCsv(status, search);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="mrtc-certificates-${new Date().toISOString().slice(0, 10)}.csv"`,
+    );
+    res.send(csv);
   }
 
   @Patch('certificates/:id/status')
@@ -353,5 +376,87 @@ export class AdminController {
   @ApiOperation({ summary: 'ลบบทเรียนออกจากหลักสูตร' })
   deleteLesson(@Param('lessonId') lessonId: string, @CurrentUser() user: AuthUser) {
     return this.adminService.deleteLesson(lessonId, user.userId);
+  }
+
+  @Get('users')
+  @ApiOperation({ summary: 'ดูรายชื่อผู้ใช้งานและบทบาททั้งหมด (Pagination ระดับ DB + PDPA Masking)' })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'role', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'limit', required: false })
+  listUsers(
+    @Query('search') search?: string,
+    @Query('role') role?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.adminService.listUsers(
+      search,
+      role,
+      page ? Number(page) : 1,
+      limit ? Number(limit) : 15,
+    );
+  }
+
+  @Patch('users/:id')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'เปลี่ยนบทบาทหรือระงับบัญชีผู้ใช้งาน (เฉพาะ ADMIN + เพิกถอน Token ทันที)' })
+  updateUserAccess(
+    @Param('id') id: string,
+    @Body() dto: UpdateUserAccessDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.updateUserAccess(id, dto, user.userId);
+  }
+
+  @Get('radios')
+  @ApiOperation({ summary: 'ดูรายการคำขอลงทะเบียนเครื่องวิทยุสื่อสาร (กสทช.) สำหรับเจ้าหน้าที่' })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'limit', required: false })
+  listRadioEquipments(
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.adminService.listRadioEquipments(
+      status,
+      search,
+      page ? Number(page) : 1,
+      limit ? Number(limit) : 15,
+    );
+  }
+
+  @Patch('radios/:id/review')
+  @ApiOperation({ summary: 'พิจารณาอนุมัติหรือไม่อนุมัติคำขอลงทะเบียนเครื่องวิทยุสื่อสาร (กสทช.)' })
+  reviewRadioEquipment(
+    @Param('id') id: string,
+    @Body() dto: ReviewRadioEquipmentDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.reviewRadioEquipment(id, dto, user.userId);
+  }
+
+  @Get('knowledge')
+  @ApiOperation({ summary: 'ดูบทความคลังความรู้ทั้งหมดสำหรับเจ้าหน้าที่' })
+  listKnowledgeArticles() {
+    return this.adminService.listKnowledgeArticles();
+  }
+
+  @Post('knowledge')
+  @ApiOperation({ summary: 'เพิ่มบทความคลังความรู้ / คู่มือ / กฎหมาย กสทช.' })
+  createKnowledgeArticle(
+    @Body() dto: CreateKnowledgeArticleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.createKnowledgeArticle(dto, user.userId);
+  }
+
+  @Delete('knowledge/:id')
+  @ApiOperation({ summary: 'ลบบทความคลังความรู้' })
+  deleteKnowledgeArticle(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.adminService.deleteKnowledgeArticle(id, user.userId);
   }
 }

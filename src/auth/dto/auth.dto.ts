@@ -141,3 +141,51 @@ export class ResetPasswordDto {
   @MinLength(8)
   newPassword!: string;
 }
+
+export class UpdateProfileDto {
+  @ApiPropertyOptional({ example: 'ร.ต.อ.' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  prefix?: string;
+
+  @ApiPropertyOptional({ example: 'สมชาย' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  firstName?: string;
+
+  @ApiPropertyOptional({ example: 'รักชาติ' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  lastName?: string;
+
+  @ApiPropertyOptional({ example: '0812345678' })
+  @IsOptional()
+  @Matches(/^0\d{8,9}$/, { message: 'เบอร์โทรศัพท์ไม่ถูกต้อง' })
+  phone?: string;
+
+  @ApiPropertyOptional({ example: 'สถานีตำรวจนครบาลปทุมวัน' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  organization?: string;
+
+  @ApiPropertyOptional({ enum: ['POLICE', 'GOVERNMENT', 'PRIVATE', 'VOLUNTEER'] })
+  @IsOptional()
+  @IsIn(['POLICE', 'GOVERNMENT', 'PRIVATE', 'VOLUNTEER'])
+  agencyType?: string;
+}
+
+export class ChangePasswordDto {
+  @ApiProperty({ example: 'Trainee@1234' })
+  @IsString()
+  @IsNotEmpty()
+  currentPassword!: string;
+
+  @ApiProperty({ example: 'NewSecure@2026' })
+  @IsString()
+  @MinLength(8, { message: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร' })
+  newPassword!: string;
+}
