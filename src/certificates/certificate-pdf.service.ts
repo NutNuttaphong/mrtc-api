@@ -125,6 +125,14 @@ export class CertificatePdfService {
 
       // Royal Thai Police Official Emblem (PNG if present, vector shield fallback)
       const cx = pageW / 2;
+
+      // Official Royal Thai Police Emblem Watermark (centered in certificate body)
+      if (this.emblemPath) {
+        doc.save();
+        doc.opacity(0.11);
+        doc.image(this.emblemPath, cx - 155, 185, { width: 310, height: 310 });
+        doc.restore();
+      }
       if (this.emblemPath) {
         doc.image(this.emblemPath, cx - 32, 46, { width: 64, height: 64 });
       } else {
@@ -226,10 +234,13 @@ export class CertificatePdfService {
           { width: pageW - 120, align: 'center' },
         );
 
-      // Course Highlight Box
+      // Course Highlight Box (translucent so emblem watermark softly shows through)
+      doc.save();
+      doc.fillOpacity(0.75);
       doc
         .roundedRect(110, 306, pageW - 220, 56, 8)
         .fillAndStroke('#FEF2F2', '#FECACA');
+      doc.restore();
 
       doc
         .fillColor('#475569')
@@ -263,7 +274,10 @@ export class CertificatePdfService {
 
       cards.forEach((c, idx) => {
         const x = startX + idx * (cardW + cardGap);
+        doc.save();
+        doc.fillOpacity(0.8);
         doc.roundedRect(x, cardY, cardW, 48, 6).fillAndStroke('#F8FAFC', '#E2E8F0');
+        doc.restore();
         doc
           .fillColor('#64748B')
           .font(fontRegular)

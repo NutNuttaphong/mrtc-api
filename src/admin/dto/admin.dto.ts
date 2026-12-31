@@ -66,12 +66,52 @@ export class CreateAnnouncementDto {
   isPinned?: boolean;
 }
 
+export class UpdateAnnouncementDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  title?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  summary?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  content?: string;
+
+  @ApiPropertyOptional({ enum: ['NEWS', 'SCHEDULE', 'REGULATION', 'SYSTEM'] })
+  @IsOptional()
+  @IsIn(['NEWS', 'SCHEDULE', 'REGULATION', 'SYSTEM'])
+  category?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isPinned?: boolean;
+}
+
 export class CreateQuestionDto {
   @ApiProperty()
   @Transform(trimString)
   @IsString()
   @IsNotEmpty()
   courseId!: string;
+
+  @ApiPropertyOptional({ example: 'ชุดที่ 1', default: 'ชุดที่ 1' })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  examSetName?: string;
 
   @ApiProperty()
   @Transform(trimString)
@@ -381,4 +421,84 @@ export class CreateKnowledgeArticleDto {
   @ApiProperty({ enum: ['MANUAL', 'LAW', 'TECHNICAL', 'FAQ'] })
   @IsIn(['MANUAL', 'LAW', 'TECHNICAL', 'FAQ'])
   category!: string;
+}
+
+export class UpdateKnowledgeArticleDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  title?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  summary?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  content?: string;
+
+  @ApiPropertyOptional({ enum: ['MANUAL', 'LAW', 'TECHNICAL', 'FAQ'] })
+  @IsOptional()
+  @IsIn(['MANUAL', 'LAW', 'TECHNICAL', 'FAQ'])
+  category?: string;
+}
+
+export class UpdateCourseQuestionSetDto {
+  @ApiProperty({
+    type: [String],
+    description: 'รายการ ID ข้อสอบในหลักสูตรนี้ที่เปิดใช้งานเป็นชุดข้อสอบจริง',
+  })
+  @IsArray()
+  @IsString({ each: true })
+  activeQuestionIds!: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'รายการ ID ข้อสอบจากหลักสูตรอื่นที่ต้องการคัดลอกมาร่วมในชุดข้อสอบนี้',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  importQuestionIds?: string[];
+
+  @ApiPropertyOptional({ example: 10 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  examQuestionCount?: number;
+
+  @ApiPropertyOptional({ example: 80 })
+  @IsOptional()
+  @IsInt()
+  @Min(50)
+  @Max(100)
+  passingScore?: number;
+
+  @ApiPropertyOptional({ example: 30 })
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  @Max(180)
+  examDurationMin?: number;
+}
+
+export class ToggleQuestionSetDto {
+  @ApiProperty({ example: 'ชุดที่ 1' })
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  examSetName!: string;
+
+  @ApiProperty({ example: true })
+  @IsBoolean()
+  isActive!: boolean;
 }

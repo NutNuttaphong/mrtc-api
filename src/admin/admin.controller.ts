@@ -28,8 +28,12 @@ import {
   CreateLessonDto,
   CreateQuestionDto,
   ReviewRadioEquipmentDto,
+  ToggleQuestionSetDto,
+  UpdateAnnouncementDto,
   UpdateCertificateStatusDto,
   UpdateCourseDto,
+  UpdateCourseQuestionSetDto,
+  UpdateKnowledgeArticleDto,
   UpdateLessonDto,
   UpdateUserAccessDto,
 } from './dto/admin.dto';
@@ -180,6 +184,16 @@ export class AdminController {
     return this.adminService.createAnnouncement(dto, user.userId);
   }
 
+  @Patch('announcements/:id')
+  @ApiOperation({ summary: 'แก้ไขข่าวสาร/ประกาศ หรือปักหมุด' })
+  updateAnnouncement(
+    @Param('id') id: string,
+    @Body() dto: UpdateAnnouncementDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.updateAnnouncement(id, dto, user.userId);
+  }
+
   @Delete('announcements/:id')
   @ApiOperation({ summary: 'ลบข่าวสาร/ประกาศ' })
   deleteAnnouncement(@Param('id') id: string, @CurrentUser() user: AuthUser) {
@@ -218,6 +232,45 @@ export class AdminController {
     return this.adminService.deleteQuestion(id, user.userId);
   }
 
+  @Get('question-sets')
+  @ApiOperation({ summary: 'ดูรายการชุดข้อสอบ (จัดกลุ่มตามหลักสูตรและชื่อชุด เช่น ชุดที่ 1 มี 10 ข้อ)' })
+  @ApiQuery({ name: 'courseId', required: false })
+  @ApiQuery({ name: 'search', required: false })
+  listQuestionSets(@Query('courseId') courseId?: string, @Query('search') search?: string) {
+    return this.adminService.listQuestionSets(courseId, search);
+  }
+
+  @Get('question-sets/:courseId/items')
+  @ApiOperation({ summary: 'ดูรายการข้อสอบทั้งหมดภายในชุดข้อสอบที่ระบุ' })
+  @ApiQuery({ name: 'setName', required: true })
+  getQuestionSetItems(
+    @Param('courseId') courseId: string,
+    @Query('setName') setName: string,
+  ) {
+    return this.adminService.getQuestionSetItems(courseId, setName || 'ชุดที่ 1');
+  }
+
+  @Patch('question-sets/:courseId/toggle')
+  @ApiOperation({ summary: 'เปิด/ปิดใช้งานชุดข้อสอบทั้งชุด' })
+  toggleQuestionSet(
+    @Param('courseId') courseId: string,
+    @Body() dto: ToggleQuestionSetDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.toggleQuestionSet(courseId, dto, user.userId);
+  }
+
+  @Delete('question-sets/:courseId')
+  @ApiOperation({ summary: 'ลบชุดข้อสอบทั้งชุด' })
+  @ApiQuery({ name: 'setName', required: true })
+  deleteQuestionSet(
+    @Param('courseId') courseId: string,
+    @Query('setName') setName: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.deleteQuestionSet(courseId, setName || '', user.userId);
+  }
+
   @Get('courses')
   @ApiOperation({ summary: 'ดูหลักสูตรและบทเรียนวิดีโอทั้งหมดสำหรับเจ้าหน้าที่' })
   listCoursesWithLessons() {
@@ -244,6 +297,22 @@ export class AdminController {
   @ApiOperation({ summary: 'ลบหลักสูตรอบรม' })
   deleteCourse(@Param('courseId') courseId: string, @CurrentUser() user: AuthUser) {
     return this.adminService.deleteCourse(courseId, user.userId);
+  }
+
+  @Get('courses/:courseId/questions')
+  @ApiOperation({ summary: 'ดูชุดข้อสอบของหลักสูตรนี้และข้อสอบจากหลักสูตรอื่นสำหรับเลือกใช้งาน' })
+  getCourseQuestionSet(@Param('courseId') courseId: string) {
+    return this.adminService.getCourseQuestionSet(courseId);
+  }
+
+  @Patch('courses/:courseId/question-set')
+  @ApiOperation({ summary: 'เลือกชุดข้อสอบที่เปิดใช้ในหลักสูตร ดึงข้อสอบจากหลักสูตรอื่น และตั้งค่าการสอบ' })
+  updateCourseQuestionSet(
+    @Param('courseId') courseId: string,
+    @Body() dto: UpdateCourseQuestionSetDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.updateCourseQuestionSet(courseId, dto, user.userId);
   }
 
   @Post('courses/:courseId/lessons')
@@ -452,6 +521,16 @@ export class AdminController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.adminService.createKnowledgeArticle(dto, user.userId);
+  }
+
+  @Patch('knowledge/:id')
+  @ApiOperation({ summary: 'แก้ไขบทความคลังความรู้ / คู่มือ / กฎหมาย กสทช.' })
+  updateKnowledgeArticle(
+    @Param('id') id: string,
+    @Body() dto: UpdateKnowledgeArticleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.adminService.updateKnowledgeArticle(id, dto, user.userId);
   }
 
   @Delete('knowledge/:id')

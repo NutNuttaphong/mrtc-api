@@ -341,5 +341,50 @@ describe('MRTC API End-to-End & QA Regression Suite (Supertest)', () => {
       .expect(200);
     expect(csvRes.headers['content-type']).toContain('text/csv');
     expect(csvRes.text).toContain('MRTC-2569-100001');
+
+    // 6. Course classroom API must require authentication (401 without token, 200 with token)
+    const publicCourses = await request(app.getHttpServer()).get('/api/v1/courses').expect(200);
+    expect(publicCourses.body.length).toBeGreaterThan(0);
+    const firstCourseId = publicCourses.body[0].id;
+    await request(app.getHttpServer()).get(`/api/v1/courses/${firstCourseId}`).expect(401);
+    await request(app.getHttpServer())
+      .get(`/api/v1/courses/${firstCourseId}`)
+      .set('Authorization', `Bearer ${freshTraineeToken}`)
+      .expect(200);
+
+    // 7. Per-Course Exam Question Set selection API
+    const coursesRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/courses')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const synCourse = coursesRes.body.find((c: { code: string }) => c.code === 'MRTC-SYN-01');
+    const qSetRes = await request(app.getHttpServer())
+      .get(`/api/v1/admin/courses/${synCourse.id}/questions`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(qSetRes.body.courseQuestions.length).toBeGreaterThan(0);
+
+    const allActiveIds = qSetRes.body.courseQuestions.map((q: { id: string }) => q.id);
+    const updatedSet = await request(app.getHttpServer())
+      .patch(`/api/v1/admin/courses/${synCourse.id}/question-set`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        activeQuestionIds: allActiveIds,
+        examQuestionCount: synCourse.examQuestionCount,
+        passingScore: synCourse.passingScore,
+        examDurationMin: synCourse.examDurationMin,
+      })
+      .expect(200);
+    expect(updatedSet.body.courseQuestions.filter((q: { isActive: boolean }) => q.isActive).length).toBe(
+      allActiveIds.length,
+    );
+
+    // 7. Grouped Question Sets Table List API
+    const setsListRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/question-sets')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(setsListRes.body.length).toBeGreaterThanOrEqual(2);
+    expect(setsListRes.body[0].examSetName).toBe('ชุดที่ 1');
   });
 });

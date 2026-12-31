@@ -116,6 +116,7 @@ model LessonProgress {
 model ExamQuestion {
   id            String   @id @default(cuid())
   courseId      String
+  examSetName   String   @default("ชุดที่ 1")
   questionText  String
   optionsJson   String   // JSON string array of 4 choices
   correctIndex  Int      // 0..3
@@ -127,6 +128,7 @@ model ExamQuestion {
   course        Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
 
   @@index([courseId, isActive])
+  @@index([courseId, examSetName])
 }
 
 model ExamAttempt {

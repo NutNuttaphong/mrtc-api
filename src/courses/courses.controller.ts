@@ -6,6 +6,7 @@ import { CoursesService } from './courses.service';
 import { UpdateLessonProgressDto } from './dto/lesson-progress.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { AuthUser, CurrentUser } from '../common/decorators/current-user.decorator';
+import { AUTH_COOKIE_NAME, extractCookie } from '../common/utils/cookie.util';
 
 @ApiTags('Courses')
 @Controller('courses')
@@ -17,9 +18,12 @@ export class CoursesController {
 
   private extractOptionalUserId(req: Request): string | undefined {
     const authHeader = req.headers.authorization;
-    if (!authHeader?.startsWith('Bearer ')) return undefined;
+    const token = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice(7)
+      : extractCookie(req.headers.cookie, AUTH_COOKIE_NAME);
+    if (!token) return undefined;
     try {
-      const payload = this.jwtService.verify<{ sub: string }>(authHeader.slice(7));
+      const payload = this.jwtService.verify<{ sub: string }>(token);
       return payload.sub;
     } catch {
       return undefined;
@@ -33,9 +37,11 @@ export class CoursesController {
   }
 
   @Get(':courseId')
-  @ApiOperation({ summary: 'ดูรายละเอียดหลักสูตร บทเรียนวิดีโอ และความคืบหน้า' })
-  getCourseDetail(@Param('courseId') courseId: string, @Req() req: Request) {
-    return this.coursesService.getCourseDetail(courseId, this.extractOptionalUserId(req));
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'เข้าห้องเรียน ดูรายละเอียดหลักสูตร บทเรียนวิดีโอ และความคืบหน้า (ต้องเข้าสู่ระบบ)' })
+  getCourseDetail(@Param('courseId') courseId: string, @CurrentUser() user: AuthUser) {
+    return this.coursesService.getCourseDetail(courseId, user.userId);
   }
 
   @Post(':courseId/lessons/:lessonId/progress')

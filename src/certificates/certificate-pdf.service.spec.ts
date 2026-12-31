@@ -15,6 +15,7 @@ jest.mock('pdfkit', () => {
       'registerFont', 'rect', 'fill', 'lineWidth', 'strokeColor', 'stroke',
       'save', 'moveTo', 'lineTo', 'bezierCurveTo', 'closePath', 'fillAndStroke',
       'restore', 'fillColor', 'font', 'fontSize', 'text', 'roundedRect', 'image', 'rotate',
+      'opacity', 'fillOpacity',
     ];
     for (const m of noopMethods) {
       chain[m] = jest.fn().mockReturnValue(chain);

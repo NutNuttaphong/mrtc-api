@@ -12,8 +12,12 @@ import {
   CreateLessonDto,
   CreateQuestionDto,
   ReviewRadioEquipmentDto,
+  ToggleQuestionSetDto,
+  UpdateAnnouncementDto,
   UpdateCertificateStatusDto,
   UpdateCourseDto,
+  UpdateCourseQuestionSetDto,
+  UpdateKnowledgeArticleDto,
   UpdateLessonDto,
   UpdateUserAccessDto,
 } from './dto/admin.dto';
@@ -204,6 +208,36 @@ export class AdminService {
     return created;
   }
 
+  async updateAnnouncement(id: string, dto: UpdateAnnouncementDto, adminUserId: string) {
+    const existing = await this.prisma.announcement.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('ไม่พบข่าวประกาศ');
+    }
+
+    const updated = await this.prisma.announcement.update({
+      where: { id },
+      data: {
+        ...(dto.title !== undefined ? { title: dto.title } : {}),
+        ...(dto.summary !== undefined ? { summary: dto.summary } : {}),
+        ...(dto.content !== undefined ? { content: dto.content } : {}),
+        ...(dto.category !== undefined ? { category: dto.category } : {}),
+        ...(dto.isPinned !== undefined ? { isPinned: dto.isPinned } : {}),
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'ANNOUNCEMENT_UPDATED',
+        entityType: 'ANNOUNCEMENT',
+        entityId: id,
+        detail: updated.title,
+      },
+    });
+
+    return updated;
+  }
+
   async deleteAnnouncement(id: string, adminUserId: string) {
     const existing = await this.prisma.announcement.findUnique({ where: { id } });
     if (!existing) {
@@ -266,6 +300,7 @@ export class AdminService {
     const created = await this.prisma.examQuestion.create({
       data: {
         courseId: dto.courseId,
+        examSetName: dto.examSetName?.trim() || 'ชุดที่ 1',
         questionText: dto.questionText.trim(),
         optionsJson: JSON.stringify(dto.options.map((o) => o.trim())),
         correctIndex: dto.correctIndex,
@@ -303,18 +338,281 @@ export class AdminService {
     return { deleted: true, id };
   }
 
+  async listQuestionSets(courseId?: string, search?: string) {
+    const where: Prisma.ExamQuestionWhereInput = {
+      ...(courseId && courseId !== 'ALL' ? { courseId } : {}),
+    };
+
+    const rows = await this.prisma.examQuestion.findMany({
+      where,
+      orderBy: [{ courseId: 'asc' }, { examSetName: 'asc' }, { createdAt: 'desc' }],
+      include: { course: { select: { id: true, code: true, title: true } } },
+    });
+
+    const map = new Map<
+      string,
+      {
+        courseId: string;
+        courseCode: string;
+        courseTitle: string;
+        examSetName: string;
+        totalQuestions: number;
+        activeQuestions: number;
+        latestUpdatedAt: Date;
+      }
+    >();
+
+    for (const r of rows) {
+      const setName = r.examSetName || 'ชุดที่ 1';
+      const key = `${r.courseId}::${setName}`;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          courseId: r.courseId,
+          courseCode: r.course.code,
+          courseTitle: r.course.title,
+          examSetName: setName,
+          totalQuestions: 1,
+          activeQuestions: r.isActive ? 1 : 0,
+          latestUpdatedAt: r.updatedAt,
+        });
+      } else {
+        existing.totalQuestions += 1;
+        if (r.isActive) existing.activeQuestions += 1;
+        if (r.updatedAt > existing.latestUpdatedAt) {
+          existing.latestUpdatedAt = r.updatedAt;
+        }
+      }
+    }
+
+    const q = search?.trim().toLowerCase();
+    const list = Array.from(map.values()).filter((item) => {
+      if (!q) return true;
+      return (
+        item.examSetName.toLowerCase().includes(q) ||
+        item.courseCode.toLowerCase().includes(q) ||
+        item.courseTitle.toLowerCase().includes(q)
+      );
+    });
+
+    return list;
+  }
+
+  async getQuestionSetItems(courseId: string, setName: string) {
+    const course = await this.prisma.course.findUnique({
+      where: { id: courseId },
+      select: { id: true, code: true, title: true, examQuestionCount: true, passingScore: true },
+    });
+    if (!course) {
+      throw new NotFoundException('ไม่พบหลักสูตรที่ระบุ');
+    }
+
+    const normalizedSet = setName.trim() || 'ชุดที่ 1';
+    const items = await this.prisma.examQuestion.findMany({
+      where: { courseId, examSetName: normalizedSet },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    return {
+      course,
+      examSetName: normalizedSet,
+      items: items.map((q) => ({
+        ...q,
+        options: JSON.parse(q.optionsJson) as string[],
+      })),
+    };
+  }
+
+  async toggleQuestionSet(courseId: string, dto: ToggleQuestionSetDto, adminUserId: string) {
+    const result = await this.prisma.examQuestion.updateMany({
+      where: { courseId, examSetName: dto.examSetName },
+      data: { isActive: dto.isActive },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'QUESTION_SET_TOGGLED',
+        entityType: 'EXAM_QUESTION',
+        entityId: courseId,
+        detail: `${dto.examSetName} -> isActive=${dto.isActive} (${result.count} questions)`,
+      },
+    });
+
+    return { updatedCount: result.count, examSetName: dto.examSetName, isActive: dto.isActive };
+  }
+
+  async deleteQuestionSet(courseId: string, setName: string, adminUserId: string) {
+    const normalizedSet = setName.trim();
+    if (!normalizedSet) {
+      throw new BadRequestException('กรุณาระบุชื่อชุดข้อสอบที่ต้องการลบ');
+    }
+
+    const result = await this.prisma.examQuestion.deleteMany({
+      where: { courseId, examSetName: normalizedSet },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'QUESTION_SET_DELETED',
+        entityType: 'EXAM_QUESTION',
+        entityId: courseId,
+        detail: `Deleted set "${normalizedSet}" (${result.count} questions)`,
+      },
+    });
+
+    return { deletedCount: result.count, examSetName: normalizedSet };
+  }
+
   async listCoursesWithLessons() {
-    return this.prisma.course.findMany({
+    const courses = await this.prisma.course.findMany({
       orderBy: { sortOrder: 'asc' },
       include: {
         lessons: {
           orderBy: { sortOrder: 'asc' },
+        },
+        questions: {
+          select: { id: true, isActive: true },
         },
         _count: {
           select: { questions: true, certificates: true },
         },
       },
     });
+
+    return courses.map(({ questions, ...course }) => ({
+      ...course,
+      activeQuestionCount: questions.filter((q) => q.isActive).length,
+    }));
+  }
+
+  async getCourseQuestionSet(courseId: string) {
+    const course = await this.prisma.course.findUnique({
+      where: { id: courseId },
+      select: {
+        id: true,
+        code: true,
+        title: true,
+        examQuestionCount: true,
+        passingScore: true,
+        examDurationMin: true,
+      },
+    });
+    if (!course) {
+      throw new NotFoundException('ไม่พบหลักสูตรที่ระบุ');
+    }
+
+    const [courseQuestions, otherQuestions] = await Promise.all([
+      this.prisma.examQuestion.findMany({
+        where: { courseId },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.examQuestion.findMany({
+        where: { courseId: { not: courseId } },
+        orderBy: { createdAt: 'desc' },
+        include: { course: { select: { id: true, code: true, title: true } } },
+      }),
+    ]);
+
+    return {
+      course,
+      courseQuestions: courseQuestions.map((q) => ({
+        ...q,
+        options: JSON.parse(q.optionsJson) as string[],
+      })),
+      otherCourseQuestions: otherQuestions.map((q) => ({
+        ...q,
+        options: JSON.parse(q.optionsJson) as string[],
+      })),
+    };
+  }
+
+  async updateCourseQuestionSet(
+    courseId: string,
+    dto: UpdateCourseQuestionSetDto,
+    adminUserId: string,
+  ) {
+    const course = await this.prisma.course.findUnique({ where: { id: courseId } });
+    if (!course) {
+      throw new NotFoundException('ไม่พบหลักสูตรที่ระบุ');
+    }
+
+    const activeSet = new Set(dto.activeQuestionIds || []);
+    const importIds = Array.from(new Set(dto.importQuestionIds || []));
+
+    await this.prisma.$transaction(async (tx) => {
+      // 1. Toggle isActive on all existing questions in this course
+      const existingInCourse = await tx.examQuestion.findMany({
+        where: { courseId },
+        select: { id: true },
+      });
+
+      const toActivate = existingInCourse.filter((q) => activeSet.has(q.id)).map((q) => q.id);
+      const toDeactivate = existingInCourse.filter((q) => !activeSet.has(q.id)).map((q) => q.id);
+
+      if (toActivate.length > 0) {
+        await tx.examQuestion.updateMany({
+          where: { id: { in: toActivate }, courseId },
+          data: { isActive: true },
+        });
+      }
+      if (toDeactivate.length > 0) {
+        await tx.examQuestion.updateMany({
+          where: { id: { in: toDeactivate }, courseId },
+          data: { isActive: false },
+        });
+      }
+
+      // 2. Clone selected questions from other courses into this course as active questions
+      if (importIds.length > 0) {
+        const sourceQuestions = await tx.examQuestion.findMany({
+          where: { id: { in: importIds }, courseId: { not: courseId } },
+        });
+        if (sourceQuestions.length > 0) {
+          await tx.examQuestion.createMany({
+            data: sourceQuestions.map((sq) => ({
+              courseId,
+              questionText: sq.questionText,
+              optionsJson: sq.optionsJson,
+              correctIndex: sq.correctIndex,
+              explanation: sq.explanation,
+              isActive: true,
+            })),
+          });
+        }
+      }
+
+      // 3. Optionally update exam settings on the course
+      if (
+        dto.examQuestionCount !== undefined ||
+        dto.passingScore !== undefined ||
+        dto.examDurationMin !== undefined
+      ) {
+        await tx.course.update({
+          where: { id: courseId },
+          data: {
+            ...(dto.examQuestionCount !== undefined
+              ? { examQuestionCount: dto.examQuestionCount }
+              : {}),
+            ...(dto.passingScore !== undefined ? { passingScore: dto.passingScore } : {}),
+            ...(dto.examDurationMin !== undefined ? { examDurationMin: dto.examDurationMin } : {}),
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: adminUserId,
+          action: 'COURSE_EXAM_SET_UPDATED',
+          entityType: 'COURSE',
+          entityId: courseId,
+          detail: `${course.code}: active=${toActivate.length}, imported=${importIds.length}`,
+        },
+      });
+    });
+
+    return this.getCourseQuestionSet(courseId);
   }
 
   async createCourse(dto: CreateCourseDto, adminUserId: string) {
@@ -884,6 +1182,39 @@ export class AdminService {
     });
 
     return created;
+  }
+
+  async updateKnowledgeArticle(
+    id: string,
+    dto: UpdateKnowledgeArticleDto,
+    adminUserId: string,
+  ) {
+    const existing = await this.prisma.knowledgeArticle.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('ไม่พบบทความคลังความรู้ที่ระบุ');
+    }
+
+    const updated = await this.prisma.knowledgeArticle.update({
+      where: { id },
+      data: {
+        ...(dto.title !== undefined ? { title: dto.title } : {}),
+        ...(dto.summary !== undefined ? { summary: dto.summary } : {}),
+        ...(dto.content !== undefined ? { content: dto.content } : {}),
+        ...(dto.category !== undefined ? { category: dto.category } : {}),
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'KNOWLEDGE_UPDATED',
+        entityType: 'KNOWLEDGE',
+        entityId: id,
+        detail: updated.title,
+      },
+    });
+
+    return updated;
   }
 
   async deleteKnowledgeArticle(id: string, adminUserId: string) {
