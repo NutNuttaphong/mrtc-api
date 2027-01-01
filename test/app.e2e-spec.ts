@@ -225,6 +225,10 @@ describe('MRTC API End-to-End & QA Regression Suite (Supertest)', () => {
   });
 
   it('issues HttpOnly cookie on login, authenticates /auth/me via cookie, and revokes token on /auth/logout', async () => {
+    // Guest check on /auth/session must return 200 { authenticated: false, user: null } (zero console 401)
+    const guestSession = await request(app.getHttpServer()).get('/api/v1/auth/session').expect(200);
+    expect(guestSession.body).toEqual({ authenticated: false, user: null });
+
     const loginRes = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ identifier: 'trainee01', password: 'Trainee@1234' })
@@ -238,6 +242,14 @@ describe('MRTC API End-to-End & QA Regression Suite (Supertest)', () => {
     expect(authCookie).toContain('SameSite=Lax');
 
     const cookiePair = authCookie!.split(';')[0];
+
+    // Authenticated /auth/session via HttpOnly cookie returns 200 { authenticated: true, user }
+    const activeSession = await request(app.getHttpServer())
+      .get('/api/v1/auth/session')
+      .set('Cookie', cookiePair)
+      .expect(200);
+    expect(activeSession.body.authenticated).toBe(true);
+    expect(activeSession.body.user.username).toBe('trainee01');
 
     // Authenticate purely via HttpOnly cookie (no Authorization header)
     const meRes = await request(app.getHttpServer())

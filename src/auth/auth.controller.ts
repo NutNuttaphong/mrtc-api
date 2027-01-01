@@ -32,7 +32,13 @@ import {
 } from './dto/auth.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { AuthUser, CurrentUser } from '../common/decorators/current-user.decorator';
-import { clearAuthCookie, extractRequestMeta, setAuthCookie } from '../common/utils/cookie.util';
+import {
+  AUTH_COOKIE_NAME,
+  clearAuthCookie,
+  extractCookie,
+  extractRequestMeta,
+  setAuthCookie,
+} from '../common/utils/cookie.util';
 
 const ALLOWED_AVATAR_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const ALLOWED_AVATAR_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
@@ -168,6 +174,21 @@ export class AuthController {
   @ApiOperation({ summary: 'ตั้งรหัสผ่านใหม่ด้วย OTP (ใช้ครั้งเดียว + เพิกถอนเซสชันเดิม)' })
   resetPassword(@Body() dto: ResetPasswordDto, @Req() req: Request) {
     return this.authService.resetPassword(dto, extractRequestMeta(req));
+  }
+
+  @Get('session')
+  @ApiOperation({
+    summary: 'ตรวจสอบสถานะเซสชันปัจจุบัน (คืน HTTP 200 เสมอ เพื่อไม่ให้เกิด 401 บน Console เมื่อยังไม่ล็อกอิน)',
+  })
+  async getSession(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const authHeader = req.headers.authorization;
+    const cookieToken = extractCookie(req.headers.cookie, AUTH_COOKIE_NAME);
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : cookieToken;
+    const session = await this.authService.getSession(token);
+    if (!session.authenticated && cookieToken) {
+      clearAuthCookie(res);
+    }
+    return session;
   }
 
   @Get('me')

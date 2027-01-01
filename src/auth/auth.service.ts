@@ -464,6 +464,25 @@ export class AuthService {
     return { message: 'ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่' };
   }
 
+  async getSession(token: string | null) {
+    if (!token) {
+      return { authenticated: false, user: null };
+    }
+    try {
+      const payload = this.jwtService.verify<{ sub: string; tv?: number }>(token);
+      if (!payload?.sub) {
+        return { authenticated: false, user: null };
+      }
+      const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+      if (!user || user.isSuspended || (payload.tv ?? 0) !== user.tokenVersion) {
+        return { authenticated: false, user: null };
+      }
+      return { authenticated: true, user: this.sanitizeUser(user) };
+    } catch {
+      return { authenticated: false, user: null };
+    }
+  }
+
   async getProfile(userId: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
